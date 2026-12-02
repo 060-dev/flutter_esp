@@ -41,6 +41,20 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin {
                 btProvision(result, ssid:ssid, passPhrase: args["password"] as? String)
             }
             break
+        case "getDeviceCapabilities":
+            btGetCapabilities(result)
+            break
+        case "sendCustomData":
+            if let args = call.arguments as? Dictionary<String, Any>,
+               let path = args["path"] as? String,
+               !path.isEmpty,
+               let data = args["data"] as? FlutterStandardTypedData
+            {
+                btSendCustomData(result, path: path, data: data.data)
+            } else {
+                result(FlutterError(code: "BAD_ARGUMENTS", message: nil, details: nil))
+            }
+            break
         default: result(FlutterMethodNotImplemented)
             break
             
@@ -146,5 +160,32 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin {
             }
         }
     }
-}
 
+    //  MARK: - Capabilities
+    private func btGetCapabilities(_ result: @escaping FlutterResult) {
+        if let device = self.espDevice {
+            result(device.capabilities ?? [])
+        } else {
+            result(FlutterError(code: "DEVICE_NOT_FOUND", message: nil, details: nil))
+        }
+    }
+
+    //  MARK: - Custom data
+    // The data sent may be a secret: it is never logged.
+    private func btSendCustomData(_ result: @escaping FlutterResult, path: String, data: Data) {
+        if let device = self.espDevice {
+            device.sendData(path: path, data: data) {
+                response, error in
+                DispatchQueue.main.async {
+                    if let error = error {
+                        result(FlutterError(code: "CUSTOM_DATA_FAILED", message: error.description, details: nil))
+                    } else {
+                        result(response.map { FlutterStandardTypedData(bytes: $0) })
+                    }
+                }
+            }
+        } else {
+            result(FlutterError(code: "DEVICE_NOT_FOUND", message: nil, details: nil))
+        }
+    }
+}

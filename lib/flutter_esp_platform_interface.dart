@@ -26,26 +26,40 @@ abstract class FlutterEspPlatform extends PlatformInterface {
 
   Future<void> createBluetoothDevice(CreateArguments args) {
     throw UnimplementedError(
-        'searchBluetoothDevices() has not been implemented.');
+      'searchBluetoothDevices() has not been implemented.',
+    );
   }
 
   Future<void> connectBluetoothDevice() {
     throw UnimplementedError(
-        'connectBluetoothDevice() has not been implemented.');
+      'connectBluetoothDevice() has not been implemented.',
+    );
   }
 
   Future<void> disconnectBluetoothDevice() {
     throw UnimplementedError(
-        'disconnectBluetoothDevice() has not been implemented.');
+      'disconnectBluetoothDevice() has not been implemented.',
+    );
   }
 
   Future<List<GetNetworksResult>?> getAvailableNetworks() {
     throw UnimplementedError(
-        'getAvailableNetworks() has not been implemented.');
+      'getAvailableNetworks() has not been implemented.',
+    );
   }
 
   Future<void> provision(ProvisionArguments args) {
     throw UnimplementedError('provision() has not been implemented.');
+  }
+
+  Future<List<String>> getDeviceCapabilities() {
+    throw UnimplementedError(
+      'getDeviceCapabilities() has not been implemented.',
+    );
+  }
+
+  Future<Uint8List?> sendCustomData(CustomDataArguments args) {
+    throw UnimplementedError('sendCustomData() has not been implemented.');
   }
 }
 
@@ -57,11 +71,7 @@ class CreateArguments {
   const CreateArguments({required this.name, this.pop, this.secure = true});
 
   Map<String, dynamic> toMap() {
-    return {
-      'name': name,
-      'pop': pop,
-      'secure': secure,
-    };
+    return {'name': name, 'pop': pop, 'secure': secure};
   }
 }
 
@@ -72,10 +82,19 @@ class ProvisionArguments {
   const ProvisionArguments({required this.ssid, this.password});
 
   Map<String, dynamic> toMap() {
-    return {
-      'ssid': ssid,
-      'password': password,
-    };
+    return {'ssid': ssid, 'password': password};
+  }
+}
+
+class CustomDataArguments {
+  /// Name of the custom endpoint registered by the firmware.
+  final String path;
+  final Uint8List data;
+
+  const CustomDataArguments({required this.path, required this.data});
+
+  Map<String, dynamic> toMap() {
+    return {'path': path, 'data': data};
   }
 }
 

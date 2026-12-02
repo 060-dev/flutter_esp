@@ -21,8 +21,10 @@ import org.greenrobot.eventbus.ThreadMode;
 
 import java.util.ArrayList;
 
+import dev.zsz.flutter_esp.models.CustomDataArguments;
 import dev.zsz.flutter_esp.models.DefineDeviceArguments;
 import dev.zsz.flutter_esp.models.ProvisionArguments;
+import dev.zsz.flutter_esp.services.CustomDataListenerImpl;
 import dev.zsz.flutter_esp.services.ProvisionListenerImpl;
 import dev.zsz.flutter_esp.services.ResponseListenerImpl;
 import dev.zsz.flutter_esp.services.SearchForDeviceHandler;
@@ -111,6 +113,19 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
                 }
                 provision(result, provisionArguments.ssid, provisionArguments.password);
                 break;
+            case "getDeviceCapabilities":
+                getDeviceCapabilities(result);
+                break;
+            case "sendCustomData":
+                CustomDataArguments customDataArguments;
+                try {
+                    customDataArguments = CustomDataArguments.fromMap(call.arguments);
+                } catch (Exception e) {
+                    result.error(BAD_ARGUMENTS, e.getMessage(), null);
+                    return;
+                }
+                sendCustomData(result, customDataArguments.path, customDataArguments.data);
+                break;
             default:
                 result.notImplemented();
                 break;
@@ -172,6 +187,25 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
         if (device != null) {
             provisionManager.getEspDevice().provision(ssid, password, new ProvisionListenerImpl(result)
             );
+        } else {
+            result.error(NO_DEVICE_SELECTED, null, null);
+        }
+    }
+
+    private void getDeviceCapabilities(Result result) {
+        final ESPDevice device = provisionManager.getEspDevice();
+        if (device != null) {
+            ArrayList<String> capabilities = device.getDeviceCapabilities();
+            result.success(capabilities != null ? capabilities : new ArrayList<String>());
+        } else {
+            result.error(NO_DEVICE_SELECTED, null, null);
+        }
+    }
+
+    private void sendCustomData(Result result, String path, byte[] data) {
+        final ESPDevice device = provisionManager.getEspDevice();
+        if (device != null) {
+            device.sendDataToCustomEndPoint(path, data, new CustomDataListenerImpl(result));
         } else {
             result.error(NO_DEVICE_SELECTED, null, null);
         }
