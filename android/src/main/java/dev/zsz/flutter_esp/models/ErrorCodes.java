@@ -13,4 +13,5 @@ public class ErrorCodes {
     public static final String PROVISION_FAILED = "PROVISION_FAILED";
     public static final String PROVISION_FAILED_FROM_DEVICE = "PROVISION_FAILED_FROM_DEVICE";
     public static final String CREATE_SESSION_FAILED = "CREATE_SESSION_FAILED";
+    public static final String CUSTOM_DATA_FAILED = "CUSTOM_DATA_FAILED";
 }

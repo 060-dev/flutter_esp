@@ -19,16 +19,13 @@ class MethodChannelFlutterEsp extends FlutterEspPlatform {
 
   @override
   Future<void> connectBluetoothDevice() async {
-    await methodChannel.invokeMethod<void>(
-      'connectBluetoothDevice',
-    ) as String?;
+    await methodChannel.invokeMethod<void>('connectBluetoothDevice') as String?;
   }
 
   @override
   Future<void> disconnectBluetoothDevice() async {
-    await methodChannel.invokeMethod<void>(
-      'disconnectBluetoothDevice',
-    ) as String?;
+    await methodChannel.invokeMethod<void>('disconnectBluetoothDevice')
+        as String?;
   }
 
   @override
@@ -58,8 +55,22 @@ class MethodChannelFlutterEsp extends FlutterEspPlatform {
 
   @override
   Future<void> provision(ProvisionArguments args) async {
-    await methodChannel.invokeMethod(
-      'provision',
+    await methodChannel.invokeMethod('provision', args.toMap());
+  }
+
+  @override
+  Future<List<String>> getDeviceCapabilities() async {
+    final capabilities = await methodChannel.invokeMethod<List<Object?>>(
+      'getDeviceCapabilities',
+    );
+
+    return capabilities?.whereType<String>().toList() ?? [];
+  }
+
+  @override
+  Future<Uint8List?> sendCustomData(CustomDataArguments args) {
+    return methodChannel.invokeMethod<Uint8List>(
+      'sendCustomData',
       args.toMap(),
     );
   }
