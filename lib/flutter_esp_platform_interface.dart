@@ -61,6 +61,14 @@ abstract class FlutterEspPlatform extends PlatformInterface {
   Future<Uint8List?> sendCustomData(CustomDataArguments args) {
     throw UnimplementedError('sendCustomData() has not been implemented.');
   }
+
+  Future<String?> getVersionInfo() {
+    throw UnimplementedError('getVersionInfo() has not been implemented.');
+  }
+
+  Future<void> startSession(String pop) {
+    throw UnimplementedError('startSession() has not been implemented.');
+  }
 }
 
 class CreateArguments {

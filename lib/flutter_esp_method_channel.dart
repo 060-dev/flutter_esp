@@ -74,4 +74,14 @@ class MethodChannelFlutterEsp extends FlutterEspPlatform {
       args.toMap(),
     );
   }
+
+  @override
+  Future<String?> getVersionInfo() {
+    return methodChannel.invokeMethod<String>('getVersionInfo');
+  }
+
+  @override
+  Future<void> startSession(String pop) {
+    return methodChannel.invokeMethod<void>('startSession', {'pop': pop});
+  }
 }

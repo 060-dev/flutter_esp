@@ -3,7 +3,6 @@ package dev.zsz.flutter_esp;
 import static dev.zsz.flutter_esp.models.ErrorCodes.BAD_ARGUMENTS;
 import static dev.zsz.flutter_esp.models.ErrorCodes.BT_CREATE_FAILED;
 import static dev.zsz.flutter_esp.models.ErrorCodes.CONNECTION_FAILED;
-import static dev.zsz.flutter_esp.models.ErrorCodes.MISSING_POP;
 import static dev.zsz.flutter_esp.models.ErrorCodes.NO_DEVICE_SELECTED;
 
 import android.util.Log;
@@ -116,6 +115,17 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
             case "getDeviceCapabilities":
                 getDeviceCapabilities(result);
                 break;
+            case "getVersionInfo":
+                getVersionInfo(result);
+                break;
+            case "startSession":
+                final String pop = call.argument("pop");
+                if (pop == null || pop.isEmpty()) {
+                    result.error(BAD_ARGUMENTS, "pop is required", null);
+                    return;
+                }
+                startSession(result, pop);
+                break;
             case "sendCustomData":
                 CustomDataArguments customDataArguments;
                 try {
@@ -202,6 +212,34 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
         }
     }
 
+    /**
+     * The raw version info JSON the device sent on connect, read before any
+     * session is established. Custom app info (wifi_prov_mgr_set_app_info)
+     * lives under its own label in it, next to "prov".
+     */
+    private void getVersionInfo(Result result) {
+        final ESPDevice device = provisionManager.getEspDevice();
+        if (device != null) {
+            result.success(device.getVersionInfo());
+        } else {
+            result.error(NO_DEVICE_SELECTED, null, null);
+        }
+    }
+
+    /**
+     * Starts the secure session of a device that was connected without a
+     * proof of possession, once the app knows which one to use.
+     */
+    private void startSession(Result result, String pop) {
+        final ESPDevice device = provisionManager.getEspDevice();
+        if (device != null) {
+            device.setProofOfPossession(pop);
+            device.initSession(new ResponseListenerImpl(result));
+        } else {
+            result.error(NO_DEVICE_SELECTED, null, null);
+        }
+    }
+
     private void sendCustomData(Result result, String path, byte[] data) {
         final ESPDevice device = provisionManager.getEspDevice();
         if (device != null) {
@@ -231,7 +269,10 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
                     if (device.getProofOfPossession() != null && !device.getProofOfPossession().isEmpty()) {
                         provisionManager.getEspDevice().initSession(new ResponseListenerImpl(result));
                     } else {
-                        result.error(MISSING_POP, null, null);
+                        // Created without a proof of possession: stay connected
+                        // without a session, so the app can read the version
+                        // info and then call startSession with the right one.
+                        result.success(null);
                     }
                 } else {
                     provisionManager.getEspDevice().initSession(new ResponseListenerImpl(result));

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'flutter_esp_platform_interface.dart';
@@ -7,6 +8,9 @@ class FlutterEsp {
     return FlutterEspPlatform.instance.createBluetoothDevice(args);
   }
 
+  /// Connects to the device created by [create]. When it was created without
+  /// a `pop`, the connection stops before the secure session: read
+  /// [getVersionInfo], then call [startSession] with the proof of possession.
   Future<void> connect() {
     return FlutterEspPlatform.instance.connectBluetoothDevice();
   }
@@ -36,5 +40,24 @@ class FlutterEsp {
   /// Wi-Fi is provisioned.
   Future<Uint8List?> sendCustomData(CustomDataArguments args) {
     return FlutterEspPlatform.instance.sendCustomData(args);
+  }
+
+  /// The version info JSON the connected device sent, read before any
+  /// session. Custom app info set with `wifi_prov_mgr_set_app_info` sits under
+  /// its own label, e.g. `{"prov": {...}, "caps": {"ver": "1", "cap": [...]}}`.
+  /// Empty when the device sent none.
+  Future<Map<String, dynamic>> getVersionInfo() async {
+    final json = await FlutterEspPlatform.instance.getVersionInfo();
+    if (json == null || json.isEmpty) return {};
+
+    final decoded = jsonDecode(json);
+    return decoded is Map<String, dynamic> ? decoded : {};
+  }
+
+  /// Starts the secure session of a device connected without a `pop`. Fails
+  /// with `FAILED_TO_CONNECT_WITH_THIS_POP` (iOS) or `CONNECTION_FAILED`
+  /// (Android) when [pop] is wrong.
+  Future<void> startSession(String pop) {
+    return FlutterEspPlatform.instance.startSession(pop);
   }
 }
