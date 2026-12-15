@@ -62,6 +62,8 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
      * when the connection is established
      */
     private Result connectionResult = null;
+    /** True while a device connected without a proof of possession waits for startSession. */
+    private boolean awaitingSession = false;
 
     // Plugin lifecycle methods ---------------------------------------------------------------
     @Override
@@ -144,6 +146,7 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
 
 
     private void btCreate(Result result, String name, String pop, Boolean secure) {
+        awaitingSession = false;
         try {
             final ESPConstants.SecurityType security = secure != Boolean.TRUE ? ESPConstants.SecurityType.SECURITY_0 : ESPConstants.SecurityType.SECURITY_1;
             final ESPDevice device = provisionManager.createESPDevice(ESPConstants.TransportType.TRANSPORT_BLE, security);
@@ -170,6 +173,7 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
     }
 
     private void btDisconnect(Result result) {
+        awaitingSession = false;
         final ESPDevice device = provisionManager.getEspDevice();
         if (device != null) {
             try {
@@ -232,11 +236,15 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
      */
     private void startSession(Result result, String pop) {
         final ESPDevice device = provisionManager.getEspDevice();
-        if (device != null) {
+        if (device == null) {
+            result.error(NO_DEVICE_SELECTED, null, null);
+        } else if (!awaitingSession) {
+            // The session started on connect, as on iOS: nothing to do.
+            result.success(null);
+        } else {
+            awaitingSession = false;
             device.setProofOfPossession(pop);
             device.initSession(new ResponseListenerImpl(result));
-        } else {
-            result.error(NO_DEVICE_SELECTED, null, null);
         }
     }
 
@@ -272,6 +280,7 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
                         // Created without a proof of possession: stay connected
                         // without a session, so the app can read the version
                         // info and then call startSession with the right one.
+                        awaitingSession = true;
                         result.success(null);
                     }
                 } else {

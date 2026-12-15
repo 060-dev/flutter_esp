@@ -1,16 +1,60 @@
 import Flutter
 import UIKit
+import CoreBluetooth
 import ESPProvision
+
+/// A FlutterResult that answers once: later calls are ignored. A call is
+/// answered by its own callback, or failed when the BLE link drops. Use it on
+/// the main thread only.
+final class OnceResult {
+    private var result: FlutterResult?
+
+    init(_ result: @escaping FlutterResult) {
+        self.result = result
+    }
+
+    func callAsFunction(_ value: Any?) {
+        guard let result = result else { return }
+        self.result = nil
+        result(value)
+    }
+}
+
+/// Watches the BLE link of one device. When the link drops, ESPProvision
+/// leaves the requests in flight unanswered, so the plugin fails them here.
+final class DeviceLinkObserver: ESPBLEDelegate {
+    private weak var plugin: SwiftFlutterEspPlugin?
+    private weak var device: ESPDevice?
+
+    init(plugin: SwiftFlutterEspPlugin, device: ESPDevice) {
+        self.plugin = plugin
+        self.device = device
+    }
+
+    func peripheralConnected() {}
+
+    func peripheralDisconnected(peripheral: CBPeripheral, error: Error?) {
+        DispatchQueue.main.async { [weak plugin, weak device] in
+            guard let device = device else { return }
+            plugin?.linkDropped(for: device)
+        }
+    }
+
+    // The connect callback already reports this one.
+    func peripheralFailedToConnect(peripheral: CBPeripheral?, error: Error?) {}
+}
 
 public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnectionDelegate {
     var espDevice: ESPDevice?
     /// Result of the pending connect call.
-    var connectResult: FlutterResult?
+    var connectResult: OnceResult?
     /// Result of the pending startSession call.
-    var sessionResult: FlutterResult?
+    var sessionResult: OnceResult?
     /// Set when the device was created without a proof of possession: the
     /// library is waiting for one to start the session (see startSession).
     var popHandler: ((String) -> Void)?
+    /// Other BLE calls in flight: networks, provision and custom data.
+    var linkResults: [OnceResult] = []
     
     public static func register(with registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(name: "flutter_esp", binaryMessenger: registrar.messenger())
@@ -47,6 +91,8 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
                let ssid = args["ssid"] as? String
             {
                 btProvision(result, ssid:ssid, passPhrase: args["password"] as? String)
+            } else {
+                result(FlutterError(code: "BAD_ARGUMENTS", message: nil, details: nil))
             }
             break
         case "getDeviceCapabilities":
@@ -106,12 +152,14 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
     // below): connect resolves there, and startSession resumes the session.
     private func btConnect(_ result: @escaping FlutterResult) {
         if let device = self.espDevice{
-            connectResult = result
-            sessionResult = nil
-            popHandler = nil
+            failPending()
+            connectResult = OnceResult(result)
+            device.bleDelegate = DeviceLinkObserver(plugin: self, device: device)
             device.connect(delegate: self) {
-                status in
+                [weak self, weak device] status in
                 DispatchQueue.main.async {
+                    // A late callback of a previous connection changes nothing.
+                    guard let self = self, let device = device, self.espDevice === device else { return }
                     self.finishConnect(status)
                 }
             }
@@ -145,6 +193,7 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
     //  MARK: - Session
     public func getProofOfPossesion(forDevice: ESPDevice, completionHandler: @escaping (String) -> Void) {
         DispatchQueue.main.async {
+            guard forDevice === self.espDevice else { return }
             self.popHandler = completionHandler
             let result = self.connectResult
             self.connectResult = nil
@@ -167,63 +216,89 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
             return
         }
         popHandler = nil
-        sessionResult = result
+        sessionResult = OnceResult(result)
         handler(pop)
+    }
+
+    //  MARK: - Link
+    /// The BLE link of [device] dropped: fails every call still waiting on it.
+    func linkDropped(for device: ESPDevice) {
+        guard device === espDevice else { return }
+        failPending()
+    }
+
+    /// Fails every call still waiting on the device, so no Dart future hangs.
+    private func failPending() {
+        popHandler = nil
+        let pending = [connectResult, sessionResult].compactMap { $0 } + linkResults
+        connectResult = nil
+        sessionResult = nil
+        linkResults = []
+        for result in pending {
+            result(FlutterError(code: "DEVICE_DISCONNECTED", message: nil, details: nil))
+        }
+    }
+
+    /// A BLE call that fails if the link drops before it is answered.
+    private func track(_ result: @escaping FlutterResult) -> OnceResult {
+        let once = OnceResult(result)
+        linkResults.append(once)
+        return once
+    }
+
+    /// Answers a tracked call, on the main thread.
+    private func finish(_ once: OnceResult, _ value: Any?) {
+        DispatchQueue.main.async {
+            self.linkResults.removeAll { $0 === once }
+            once(value)
+        }
     }
 
     //  MARK: - Disconnect
     private func btDisconnect(_ result: @escaping FlutterResult) {
-        if let device = self.espDevice {
-            device.disconnect()
-            self.espDevice = nil
-            self.popHandler = nil
-            self.connectResult = nil
-            self.sessionResult = nil
-            result(nil)
-        } else {
-            result(nil)
-        }
+        let device = self.espDevice
+        self.espDevice = nil
+        failPending()
+        device?.bleDelegate = nil
+        device?.disconnect()
+        result(nil)
     }
 
     //  MARK: - Get Networks
     private func btGetNetworks(_ result: @escaping FlutterResult){
         if let device = self.espDevice{
+            let once = track(result)
             device.scanWifiList(){
                 networks,error in
-                result(networks?.map{["ssid": $0.ssid, "rssi": $0.rssi, "auth": $0.auth.rawValue, "bssid": $0.bssid]})
+                self.finish(once, networks?.map{["ssid": $0.ssid, "rssi": $0.rssi, "auth": $0.auth.rawValue, "bssid": $0.bssid]})
             }
         }else{
             result(FlutterError(code: "DEVICE_NOT_FOUND", message: nil, details: nil))
         }
     }
     //  MARK: - Provision
+    // An open network goes through the same handler: the library calls it for
+    // each step (configApplied, then the result), and Flutter takes one answer.
     private func btProvision(_ result: @escaping FlutterResult, ssid: String, passPhrase: String?){
-        if let device = self.espDevice {
-            if(passPhrase != nil){
-                device.provision(ssid: ssid, passPhrase: passPhrase!){
-                    status in
-                    switch status {
-                    case .success:
-                        result(nil)
-                        return
-                    case let .failure(error):
-                        switch error {
-                        case .wifiStatusAuthenticationError:
-                            result(FlutterError(code: "WIFI_AUTHENTICATION_FAILED", message: error.description, details: nil))
-                            return
-                        default:
-                            result(FlutterError(code: "COULD_NOT_PROVISION", message: error.description, details: nil))
-                            return
-                        }
-                    default:
-                        return
-                    }
+        guard let device = self.espDevice else {
+            result(FlutterError(code: "DEVICE_NOT_FOUND", message: nil, details: nil))
+            return
+        }
+        let once = track(result)
+        device.provision(ssid: ssid, passPhrase: passPhrase ?? "") {
+            status in
+            switch status {
+            case .success:
+                self.finish(once, nil)
+            case let .failure(error):
+                switch error {
+                case .wifiStatusAuthenticationError:
+                    self.finish(once, FlutterError(code: "WIFI_AUTHENTICATION_FAILED", message: error.description, details: nil))
+                default:
+                    self.finish(once, FlutterError(code: "COULD_NOT_PROVISION", message: error.description, details: nil))
                 }
-            }else{
-                device.provision(ssid: ssid){
-                    status in
-                    result(status)
-                }
+            default:
+                return
             }
         }
     }
@@ -259,14 +334,13 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
     // The data sent may be a secret: it is never logged.
     private func btSendCustomData(_ result: @escaping FlutterResult, path: String, data: Data) {
         if let device = self.espDevice {
+            let once = track(result)
             device.sendData(path: path, data: data) {
                 response, error in
-                DispatchQueue.main.async {
-                    if let error = error {
-                        result(FlutterError(code: "CUSTOM_DATA_FAILED", message: error.description, details: nil))
-                    } else {
-                        result(response.map { FlutterStandardTypedData(bytes: $0) })
-                    }
+                if let error = error {
+                    self.finish(once, FlutterError(code: "CUSTOM_DATA_FAILED", message: error.description, details: nil))
+                } else {
+                    self.finish(once, response.map { FlutterStandardTypedData(bytes: $0) })
                 }
             }
         } else {

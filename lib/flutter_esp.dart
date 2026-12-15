@@ -35,9 +35,10 @@ class FlutterEsp {
   }
 
   /// Sends [CustomDataArguments.data] to a custom Protocomm endpoint over the
-  /// encrypted provisioning session, and returns the device's reply. Call it
-  /// after [connect] and before [provision]: the device closes the session once
-  /// Wi-Fi is provisioned.
+  /// encrypted session, and returns the device's reply. Call it once the
+  /// session started, after [connect] or [startSession]. It also works after
+  /// [provision] while the firmware keeps the link, e.g. to read a status;
+  /// a lost link fails it.
   Future<Uint8List?> sendCustomData(CustomDataArguments args) {
     return FlutterEspPlatform.instance.sendCustomData(args);
   }
