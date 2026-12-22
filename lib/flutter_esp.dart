@@ -24,6 +24,8 @@ class FlutterEsp {
     return FlutterEspPlatform.instance.connectBluetoothDevice();
   }
 
+  /// Disconnects the current device; its calls in flight fail. Call [create]
+  /// again before the next [connect].
   Future<void> disconnect() {
     return FlutterEspPlatform.instance.disconnectBluetoothDevice();
   }

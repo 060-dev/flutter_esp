@@ -85,8 +85,9 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
     private LinkState linkState = LinkState.IDLE;
     private SessionState sessionState = SessionState.NONE;
     /**
-     * True once the BLE link of the device dropped. The library then keeps
-     * its write lock taken for good, so the device must be created again.
+     * True once the BLE link of the device dropped or was closed. A write in
+     * flight then never gets its answer, and the library keeps its write lock
+     * taken for good, so the device must be created again, as on iOS.
      */
     private boolean linkLost = false;
     /** BLE calls in flight, failed if the link drops. Main thread only. */
@@ -175,8 +176,10 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
     private void btCreate(Result result, String name, String pop, Boolean secure) {
         // A device still connected stops advertising, so a new one with the
         // same name would not be found: release it, and its calls, first.
+        // Also after a drop, which leaves the old GATT client open: Android
+        // has few of them. The library skips a device never connected.
         final ESPDevice previous = provisionManager.getEspDevice();
-        if (previous != null && linkState != LinkState.IDLE) {
+        if (previous != null) {
             previous.disconnectDevice();
         }
         failConnect(DEVICE_DISCONNECTED);
@@ -221,8 +224,11 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
 
     private void btDisconnect(Result result) {
         // Its disconnect event comes later and is ignored: the link is idle.
+        // The library closes the GATT client, so a write in flight keeps its
+        // lock: the device must be created again before a new connect.
         linkState = LinkState.IDLE;
         sessionState = SessionState.NONE;
+        linkLost = true;
         failConnect(DEVICE_DISCONNECTED);
         failPending();
         final ESPDevice device = provisionManager.getEspDevice();
