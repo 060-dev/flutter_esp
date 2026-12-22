@@ -8,6 +8,7 @@ public class ErrorCodes {
     public static final String BT_SEARCH_FAILED = "SEARCH_FAILED";
     public static final String WIFI_SCAN_FAILED = "WIFI_SCAN_FAILED";
     public static final String CONNECTION_FAILED = "CONNECTION_FAILED";
+    public static final String DEVICE_DISCONNECTED = "DEVICE_DISCONNECTED";
     public static final String WIFI_CONFIG_FAILED = "WIFI_CONFIG_FAILED";
     public static final String WIFI_CONFIG_APPLY_FAILED = "WIFI_CONFIG_APPLY_FAILED";
     public static final String PROVISION_FAILED = "PROVISION_FAILED";

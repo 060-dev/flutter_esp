@@ -55,6 +55,10 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
     var popHandler: ((String) -> Void)?
     /// Other BLE calls in flight: networks, provision and custom data.
     var linkResults: [OnceResult] = []
+    /// Set when the BLE link of the device dropped: ESPProvision would leave
+    /// a later call unanswered, so it fails at once. Cleared by a new
+    /// device or connection.
+    var linkLost = false
     
     public static func register(with registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(name: "flutter_esp", binaryMessenger: registrar.messenger())
@@ -141,6 +145,7 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
                 return
             }else{
                 self.espDevice = device
+                self.linkLost = false
                 result(nil)
             }
         }
@@ -153,6 +158,7 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
     private func btConnect(_ result: @escaping FlutterResult) {
         if let device = self.espDevice{
             failPending()
+            linkLost = false
             connectResult = OnceResult(result)
             device.bleDelegate = DeviceLinkObserver(plugin: self, device: device)
             device.connect(delegate: self) {
@@ -210,6 +216,7 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
             result(FlutterError(code: "DEVICE_NOT_FOUND", message: nil, details: nil))
             return
         }
+        if failIfLinkLost(result) { return }
         guard let handler = popHandler else {
             // The session started on connect: nothing is waiting for a pop.
             result(nil)
@@ -224,7 +231,15 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
     /// The BLE link of [device] dropped: fails every call still waiting on it.
     func linkDropped(for device: ESPDevice) {
         guard device === espDevice else { return }
+        linkLost = true
         failPending()
+    }
+
+    /// Fails [result] with DEVICE_DISCONNECTED when the link already dropped.
+    private func failIfLinkLost(_ result: @escaping FlutterResult) -> Bool {
+        guard linkLost else { return false }
+        result(FlutterError(code: "DEVICE_DISCONNECTED", message: nil, details: nil))
+        return true
     }
 
     /// Fails every call still waiting on the device, so no Dart future hangs.
@@ -258,6 +273,7 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
     private func btDisconnect(_ result: @escaping FlutterResult) {
         let device = self.espDevice
         self.espDevice = nil
+        linkLost = false
         failPending()
         device?.bleDelegate = nil
         device?.disconnect()
@@ -267,6 +283,7 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
     //  MARK: - Get Networks
     private func btGetNetworks(_ result: @escaping FlutterResult){
         if let device = self.espDevice{
+            if failIfLinkLost(result) { return }
             let once = track(result)
             device.scanWifiList(){
                 networks,error in
@@ -284,6 +301,7 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
             result(FlutterError(code: "DEVICE_NOT_FOUND", message: nil, details: nil))
             return
         }
+        if failIfLinkLost(result) { return }
         let once = track(result)
         device.provision(ssid: ssid, passPhrase: passPhrase ?? "") {
             status in
@@ -334,6 +352,7 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
     // The data sent may be a secret: it is never logged.
     private func btSendCustomData(_ result: @escaping FlutterResult, path: String, data: Data) {
         if let device = self.espDevice {
+            if failIfLinkLost(result) { return }
             let once = track(result)
             device.sendData(path: path, data: data) {
                 response, error in

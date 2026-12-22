@@ -3,6 +3,7 @@ package dev.zsz.flutter_esp;
 import static dev.zsz.flutter_esp.models.ErrorCodes.BAD_ARGUMENTS;
 import static dev.zsz.flutter_esp.models.ErrorCodes.BT_CREATE_FAILED;
 import static dev.zsz.flutter_esp.models.ErrorCodes.CONNECTION_FAILED;
+import static dev.zsz.flutter_esp.models.ErrorCodes.DEVICE_DISCONNECTED;
 import static dev.zsz.flutter_esp.models.ErrorCodes.NO_DEVICE_SELECTED;
 
 import android.util.Log;
@@ -64,6 +65,8 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
     private Result connectionResult = null;
     /** True while a device connected without a proof of possession waits for startSession. */
     private boolean awaitingSession = false;
+    /** True once the BLE link of the device dropped, until a new device or connection. */
+    private boolean linkLost = false;
 
     // Plugin lifecycle methods ---------------------------------------------------------------
     @Override
@@ -147,6 +150,7 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
 
     private void btCreate(Result result, String name, String pop, Boolean secure) {
         awaitingSession = false;
+        linkLost = false;
         try {
             final ESPConstants.SecurityType security = secure != Boolean.TRUE ? ESPConstants.SecurityType.SECURITY_0 : ESPConstants.SecurityType.SECURITY_1;
             final ESPDevice device = provisionManager.createESPDevice(ESPConstants.TransportType.TRANSPORT_BLE, security);
@@ -164,6 +168,7 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
     private void btConnect(Result result) {
         final ESPDevice device = provisionManager.getEspDevice();
         if (device != null) {
+            linkLost = false;
             connectionResult = result;
 
             device.connectBLEDevice(device.getBluetoothDevice(), device.getPrimaryServiceUuid());
@@ -174,6 +179,7 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
 
     private void btDisconnect(Result result) {
         awaitingSession = false;
+        linkLost = false;
         final ESPDevice device = provisionManager.getEspDevice();
         if (device != null) {
             try {
@@ -238,6 +244,9 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
         final ESPDevice device = provisionManager.getEspDevice();
         if (device == null) {
             result.error(NO_DEVICE_SELECTED, null, null);
+        } else if (linkLost) {
+            // The link dropped while the app asked for the pop: as on iOS.
+            result.error(DEVICE_DISCONNECTED, null, null);
         } else if (!awaitingSession) {
             // The session started on connect, as on iOS: nothing to do.
             result.success(null);
@@ -290,6 +299,12 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
 
             case ESPConstants.EVENT_DEVICE_DISCONNECTED:
                 Log.d(TAG, "Device disconnected");
+                linkLost = true;
+                awaitingSession = false;
+                // A connect still waiting would otherwise never be answered.
+                if (result != null) {
+                    result.error(DEVICE_DISCONNECTED, null, null);
+                }
                 break;
 
             case ESPConstants.EVENT_DEVICE_CONNECTION_FAILED:
