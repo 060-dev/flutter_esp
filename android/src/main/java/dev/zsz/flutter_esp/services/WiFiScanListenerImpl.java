@@ -11,11 +11,18 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import io.flutter.plugin.common.MethodChannel;
 
+/**
+ * The library calls back on a background thread, maybe more than once: only
+ * the first answer counts. The plugin passes a LinkResult, which replies on
+ * the main thread.
+ */
 public class WiFiScanListenerImpl implements WiFiScanListener {
     private static final String TAG = WiFiScanListenerImpl.class.getSimpleName();
-    private Boolean isSubmitted = false;
+    private final AtomicBoolean isSubmitted = new AtomicBoolean(false);
     private final  MethodChannel.Result result;
 
     public WiFiScanListenerImpl(MethodChannel.Result result) {
@@ -33,16 +40,14 @@ public class WiFiScanListenerImpl implements WiFiScanListener {
             network.put("auth", accessPoint.getSecurity());
             networks.add(network);
         }
-        if (!isSubmitted) {
-            isSubmitted = true;
+        if (isSubmitted.compareAndSet(false, true)) {
             result.success(networks);
         }
     }
 
     @Override
     public void onWiFiScanFailed(Exception e) {
-        if (!isSubmitted) {
-            isSubmitted = true;
+        if (isSubmitted.compareAndSet(false, true)) {
             result.error(WIFI_SCAN_FAILED, e.getMessage(), null);
         }
     }
