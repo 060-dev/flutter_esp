@@ -5,6 +5,8 @@ import static dev.zsz.flutter_esp.models.ErrorCodes.BT_CREATE_FAILED;
 import static dev.zsz.flutter_esp.models.ErrorCodes.CONNECTION_FAILED;
 import static dev.zsz.flutter_esp.models.ErrorCodes.DEVICE_DISCONNECTED;
 import static dev.zsz.flutter_esp.models.ErrorCodes.NO_DEVICE_SELECTED;
+import static dev.zsz.flutter_esp.models.ErrorCodes.NO_SESSION_PENDING;
+import static dev.zsz.flutter_esp.models.ErrorCodes.SESSION_IN_PROGRESS;
 
 import android.util.Log;
 
@@ -20,11 +22,13 @@ import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
 import java.util.ArrayList;
+import java.util.List;
 
 import dev.zsz.flutter_esp.models.CustomDataArguments;
 import dev.zsz.flutter_esp.models.DefineDeviceArguments;
 import dev.zsz.flutter_esp.models.ProvisionArguments;
 import dev.zsz.flutter_esp.services.CustomDataListenerImpl;
+import dev.zsz.flutter_esp.services.LinkResult;
 import dev.zsz.flutter_esp.services.ProvisionListenerImpl;
 import dev.zsz.flutter_esp.services.ResponseListenerImpl;
 import dev.zsz.flutter_esp.services.SearchForDeviceHandler;
@@ -63,10 +67,30 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
      * when the connection is established
      */
     private Result connectionResult = null;
-    /** True while a device connected without a proof of possession waits for startSession. */
-    private boolean awaitingSession = false;
-    /** True once the BLE link of the device dropped, until a new device or connection. */
+
+    /** Where the BLE link of the current device is. */
+    private enum LinkState { IDLE, CONNECTING, CONNECTED }
+
+    /** Where the secure session of the current device is. */
+    private enum SessionState {
+        /** No session, and none can start without a new connection. */
+        NONE,
+        /** Connected without a proof of possession: startSession starts it. */
+        AWAITING_POP,
+        /** A session start is in flight. */
+        STARTING,
+        READY,
+    }
+
+    private LinkState linkState = LinkState.IDLE;
+    private SessionState sessionState = SessionState.NONE;
+    /**
+     * True once the BLE link of the device dropped. The library then keeps
+     * its write lock taken for good, so the device must be created again.
+     */
     private boolean linkLost = false;
+    /** BLE calls in flight, failed if the link drops. Main thread only. */
+    private final List<LinkResult> pendingResults = new ArrayList<>();
 
     // Plugin lifecycle methods ---------------------------------------------------------------
     @Override
@@ -149,7 +173,16 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
 
 
     private void btCreate(Result result, String name, String pop, Boolean secure) {
-        awaitingSession = false;
+        // A device still connected stops advertising, so a new one with the
+        // same name would not be found: release it, and its calls, first.
+        final ESPDevice previous = provisionManager.getEspDevice();
+        if (previous != null && linkState != LinkState.IDLE) {
+            previous.disconnectDevice();
+        }
+        failConnect(DEVICE_DISCONNECTED);
+        failPending();
+        linkState = LinkState.IDLE;
+        sessionState = SessionState.NONE;
         linkLost = false;
         try {
             final ESPConstants.SecurityType security = secure != Boolean.TRUE ? ESPConstants.SecurityType.SECURITY_0 : ESPConstants.SecurityType.SECURITY_1;
@@ -167,19 +200,31 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
 
     private void btConnect(Result result) {
         final ESPDevice device = provisionManager.getEspDevice();
-        if (device != null) {
-            linkLost = false;
-            connectionResult = result;
-
-            device.connectBLEDevice(device.getBluetoothDevice(), device.getPrimaryServiceUuid());
-        } else {
+        if (device == null) {
             result.error(NO_DEVICE_SELECTED, null, null);
+            return;
         }
+        if (linkLost) {
+            // Reconnecting this device would block on the write lock the
+            // library kept when the link dropped: create the device again.
+            result.error(DEVICE_DISCONNECTED, "Create the device again", null);
+            return;
+        }
+        // A second connect replaces the first, which must still be answered.
+        failConnect(CONNECTION_FAILED);
+        sessionState = SessionState.NONE;
+        linkState = LinkState.CONNECTING;
+        connectionResult = result;
+
+        device.connectBLEDevice(device.getBluetoothDevice(), device.getPrimaryServiceUuid());
     }
 
     private void btDisconnect(Result result) {
-        awaitingSession = false;
-        linkLost = false;
+        // Its disconnect event comes later and is ignored: the link is idle.
+        linkState = LinkState.IDLE;
+        sessionState = SessionState.NONE;
+        failConnect(DEVICE_DISCONNECTED);
+        failPending();
         final ESPDevice device = provisionManager.getEspDevice();
         if (device != null) {
             try {
@@ -195,20 +240,19 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
 
     private void getAvailableNetworks(Result result) {
         final ESPDevice device = provisionManager.getEspDevice();
-        if (device != null) {
-            provisionManager.getEspDevice().scanNetworks(new WiFiScanListenerImpl(result));
-        } else {
+        if (device == null) {
             result.error(NO_DEVICE_SELECTED, null, null);
+        } else if (!failIfLinkLost(result)) {
+            device.scanNetworks(new WiFiScanListenerImpl(track(result)));
         }
     }
 
     private void provision(Result result, String ssid, String password) {
         final ESPDevice device = provisionManager.getEspDevice();
-        if (device != null) {
-            provisionManager.getEspDevice().provision(ssid, password, new ProvisionListenerImpl(result)
-            );
-        } else {
+        if (device == null) {
             result.error(NO_DEVICE_SELECTED, null, null);
+        } else if (!failIfLinkLost(result)) {
+            device.provision(ssid, password, new ProvisionListenerImpl(track(result)));
         }
     }
 
@@ -238,84 +282,148 @@ public class FlutterEspPlugin implements FlutterPlugin, MethodCallHandler {
 
     /**
      * Starts the secure session of a device that was connected without a
-     * proof of possession, once the app knows which one to use.
+     * proof of possession, once the app knows which one to use. A failed
+     * start needs a new connection, as on iOS, where the library asks for
+     * the pop only once per connection.
      */
     private void startSession(Result result, String pop) {
         final ESPDevice device = provisionManager.getEspDevice();
         if (device == null) {
             result.error(NO_DEVICE_SELECTED, null, null);
-        } else if (linkLost) {
-            // The link dropped while the app asked for the pop: as on iOS.
-            result.error(DEVICE_DISCONNECTED, null, null);
-        } else if (!awaitingSession) {
-            // The session started on connect, as on iOS: nothing to do.
-            result.success(null);
-        } else {
-            awaitingSession = false;
-            device.setProofOfPossession(pop);
-            device.initSession(new ResponseListenerImpl(result));
+            return;
         }
+        if (failIfLinkLost(result)) return;
+        switch (sessionState) {
+            case READY:
+                // The session started on connect, as on iOS: nothing to do.
+                result.success(null);
+                return;
+            case AWAITING_POP:
+                device.setProofOfPossession(pop);
+                startSessionOf(device, result);
+                return;
+            case STARTING:
+                result.error(SESSION_IN_PROGRESS, null, null);
+                return;
+            default:
+                result.error(NO_SESSION_PENDING, "Connect to the device first", null);
+        }
+    }
+
+    /** Starts the session of [device], which answers [result] and sets [sessionState]. */
+    private void startSessionOf(ESPDevice device, Result result) {
+        sessionState = SessionState.STARTING;
+        final LinkResult session = new LinkResult(result, (answered, succeeded) -> {
+            pendingResults.remove(answered);
+            if (sessionState == SessionState.STARTING) {
+                sessionState = succeeded ? SessionState.READY : SessionState.NONE;
+            }
+        });
+        pendingResults.add(session);
+        device.initSession(new ResponseListenerImpl(session));
     }
 
     private void sendCustomData(Result result, String path, byte[] data) {
         final ESPDevice device = provisionManager.getEspDevice();
-        if (device != null) {
-            device.sendDataToCustomEndPoint(path, data, new CustomDataListenerImpl(result));
-        } else {
+        if (device == null) {
             result.error(NO_DEVICE_SELECTED, null, null);
+        } else if (!failIfLinkLost(result)) {
+            device.sendDataToCustomEndPoint(path, data, new CustomDataListenerImpl(track(result)));
         }
     }
 
-    @Subscribe(threadMode = ThreadMode.MAIN)
-    public void onEvent(DeviceConnectionEvent event) {
+    /** A result answered once on the main thread, failed if the link drops. */
+    private LinkResult track(Result result) {
+        final LinkResult tracked = new LinkResult(result, (answered, succeeded) -> pendingResults.remove(answered));
+        pendingResults.add(tracked);
+        return tracked;
+    }
+
+    /** Fails [result] with DEVICE_DISCONNECTED when the link already dropped. */
+    private boolean failIfLinkLost(Result result) {
+        if (!linkLost) return false;
+        result.error(DEVICE_DISCONNECTED, null, null);
+        return true;
+    }
+
+    /** Fails every BLE call still waiting, so no Dart future hangs. */
+    private void failPending() {
+        final List<LinkResult> pending = new ArrayList<>(pendingResults);
+        pendingResults.clear();
+        for (LinkResult result : pending) {
+            result.error(DEVICE_DISCONNECTED, null, null);
+        }
+    }
+
+    /** Fails the connect still waiting, if any, with [code]. */
+    private void failConnect(String code) {
         final Result result = connectionResult;
         connectionResult = null;
+        if (result != null) {
+            result.error(code, null, null);
+        }
+    }
 
+    /** The link dropped: the library answers nothing in flight and keeps its write lock. */
+    private void linkDropped() {
+        linkState = LinkState.IDLE;
+        sessionState = SessionState.NONE;
+        linkLost = true;
+        failConnect(DEVICE_DISCONNECTED);
+        failPending();
+    }
+
+    // The library does not say which device an event is for: events while the
+    // link is idle belong to a device already released, and are ignored.
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onEvent(DeviceConnectionEvent event) {
         final ESPDevice device = provisionManager.getEspDevice();
 
         switch (event.getEventType()) {
             case ESPConstants.EVENT_DEVICE_CONNECTED:
                 Log.d(TAG, "Device Connected Event Received");
-                ArrayList<String> deviceCaps = device.getDeviceCapabilities();
-
+                if (linkState != LinkState.CONNECTING || device == null) {
+                    return;
+                }
+                linkState = LinkState.CONNECTED;
+                final Result result = connectionResult;
+                connectionResult = null;
                 if (result == null) {
                     return;
                 }
 
+                ArrayList<String> deviceCaps = device.getDeviceCapabilities();
                 if (deviceCaps != null && !deviceCaps.contains("no_pop") && device.getSecurityType() == ESPConstants.SecurityType.SECURITY_1) {
                     if (device.getProofOfPossession() != null && !device.getProofOfPossession().isEmpty()) {
-                        provisionManager.getEspDevice().initSession(new ResponseListenerImpl(result));
+                        startSessionOf(device, result);
                     } else {
                         // Created without a proof of possession: stay connected
                         // without a session, so the app can read the version
                         // info and then call startSession with the right one.
-                        awaitingSession = true;
+                        sessionState = SessionState.AWAITING_POP;
                         result.success(null);
                     }
                 } else {
-                    provisionManager.getEspDevice().initSession(new ResponseListenerImpl(result));
+                    startSessionOf(device, result);
                 }
                 return;
 
             case ESPConstants.EVENT_DEVICE_DISCONNECTED:
                 Log.d(TAG, "Device disconnected");
-                linkLost = true;
-                awaitingSession = false;
-                // A connect still waiting would otherwise never be answered.
-                if (result != null) {
-                    result.error(DEVICE_DISCONNECTED, null, null);
+                if (linkState != LinkState.IDLE) {
+                    linkDropped();
                 }
-                break;
+                return;
 
             case ESPConstants.EVENT_DEVICE_CONNECTION_FAILED:
                 Log.e(TAG, "Failed to connect with device");
-
-                if (result == null) {
-                    return;
+                if (linkState == LinkState.CONNECTING) {
+                    linkState = LinkState.IDLE;
+                    failConnect(CONNECTION_FAILED);
+                } else if (linkState == LinkState.CONNECTED) {
+                    // A drop with GATT status 133 or 257 comes as a failure.
+                    linkDropped();
                 }
-
-                result.error(CONNECTION_FAILED, null, null);
-                break;
         }
     }
 }

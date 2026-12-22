@@ -56,9 +56,12 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
     /// Other BLE calls in flight: networks, provision and custom data.
     var linkResults: [OnceResult] = []
     /// Set when the BLE link of the device dropped: ESPProvision would leave
-    /// a later call unanswered, so it fails at once. Cleared by a new
-    /// device or connection.
+    /// a later call unanswered, so it fails at once. Cleared by a new device,
+    /// as on Android, where the library cannot reconnect the same one.
     var linkLost = false
+    /// Set once the secure session started. A failed start leaves it unset,
+    /// and the library asks for the pop only once per connection.
+    var sessionReady = false
     
     public static func register(with registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(name: "flutter_esp", binaryMessenger: registrar.messenger())
@@ -135,18 +138,27 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
     
     //  MARK: - Create
     private func btCreate(_ result: @escaping FlutterResult, name: String, pop: String?, secure: Bool = true){
+        // A device still connected stops advertising, so a new one with the
+        // same name would not be found: release it, and its calls, first.
+        let previous = self.espDevice
+        self.espDevice = nil
+        failPending()
+        sessionReady = false
+        previous?.bleDelegate = nil
+        previous?.disconnect()
         ESPProvisionManager.shared.createESPDevice(deviceName: name, transport: .ble, security: secure ? .secure : .unsecure, proofOfPossession: pop) {
             device, error in
-            if(device == nil){
-                result(FlutterError(code: "CREATE_ERROR", message: "Device is nil" , details: nil))
-                return
-            } else if(error != nil){
-                result(FlutterError(code: "CREATE_ERROR", message: error?.description, details: nil))
-                return
-            }else{
-                self.espDevice = device
-                self.linkLost = false
-                result(nil)
+            // The library may call back off the main thread.
+            DispatchQueue.main.async {
+                if(device == nil){
+                    result(FlutterError(code: "CREATE_ERROR", message: "Device is nil" , details: nil))
+                } else if(error != nil){
+                    result(FlutterError(code: "CREATE_ERROR", message: error?.description, details: nil))
+                }else{
+                    self.espDevice = device
+                    self.linkLost = false
+                    result(nil)
+                }
             }
         }
     }
@@ -157,8 +169,13 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
     // below): connect resolves there, and startSession resumes the session.
     private func btConnect(_ result: @escaping FlutterResult) {
         if let device = self.espDevice{
+            if linkLost {
+                result(FlutterError(code: "DEVICE_DISCONNECTED", message: "Create the device again", details: nil))
+                return
+            }
+            // Also answers a connect still waiting: this one replaces it.
             failPending()
-            linkLost = false
+            sessionReady = false
             connectResult = OnceResult(result)
             device.bleDelegate = DeviceLinkObserver(plugin: self, device: device)
             device.connect(delegate: self) {
@@ -178,6 +195,11 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
     /// Resolves whichever call is waiting for the session: connect, or
     /// startSession when the device was created without a pop.
     private func finishConnect(_ status: ESPSessionStatus) {
+        if case .connected = status {
+            sessionReady = true
+        } else {
+            sessionReady = false
+        }
         guard let result = sessionResult ?? connectResult else { return }
         sessionResult = nil
         connectResult = nil
@@ -217,9 +239,18 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
             return
         }
         if failIfLinkLost(result) { return }
-        guard let handler = popHandler else {
+        if sessionReady {
             // The session started on connect: nothing is waiting for a pop.
             result(nil)
+            return
+        }
+        guard let handler = popHandler else {
+            if sessionResult != nil {
+                result(FlutterError(code: "SESSION_IN_PROGRESS", message: nil, details: nil))
+            } else {
+                // Not connected yet, or a start failed: connect again.
+                result(FlutterError(code: "NO_SESSION_PENDING", message: "Connect to the device first", details: nil))
+            }
             return
         }
         popHandler = nil
@@ -232,6 +263,7 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
     func linkDropped(for device: ESPDevice) {
         guard device === espDevice else { return }
         linkLost = true
+        sessionReady = false
         failPending()
     }
 
@@ -274,6 +306,7 @@ public class SwiftFlutterEspPlugin: NSObject, FlutterPlugin, ESPDeviceConnection
         let device = self.espDevice
         self.espDevice = nil
         linkLost = false
+        sessionReady = false
         failPending()
         device?.bleDelegate = nil
         device?.disconnect()
